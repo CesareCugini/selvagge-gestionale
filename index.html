@@ -120,12 +120,12 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         // allinea qui le voci cambiate da altri dispositivi
-        let altri = false;
-        LS_KEYS.forEach(k => { if (dirty[k] || data[k] == null) return; if (localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); altri = true; } });
+        const altri = [];
+        LS_KEYS.forEach(k => { if (dirty[k] || data[k] == null) return; if (localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); altri.push(k); } });
         const d2 = getDirty(); Object.keys(dirty).forEach(k => { if (d2[k] === dirty[k]) delete d2[k]; }); setDirty(d2);
         _setItem(SYNC_TS, String(data['_sync_ts']));
         setIndicator('ok', 'Sincronizzato ' + new Date().toLocaleTimeString('it-IT', {hour:'2-digit',minute:'2-digit'}));
-        if (altri) { setIndicator('ok', 'Aggiornato con le modifiche degli altri dispositivi'); setTimeout(() => location.reload(), 800); }
+        if (altri.length) datiCambiati(altri);
       } catch(e) {
         setIndicator('err', 'Errore sync');
         console.error('Sync push error:', e);
@@ -147,8 +147,11 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
       const localTs  = parseInt(localStorage.getItem(SYNC_TS) || '0');
       if (remoteTs > localTs) {
         const dirty = getDirty();
-        LS_KEYS.forEach(k => { if (data[k] && !dirty[k]) _setItem(k, data[k]); });
+        const cambiate = [];
+        LS_KEYS.forEach(k => { if (data[k] && !dirty[k] && localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); cambiate.push(k); } });
         _setItem(SYNC_TS, remoteTs);
+        window.__ultimeCambiate = cambiate;
+        if (!cambiate.length) return false;
         setIndicator('ok', 'Aggiornato dal cloud ' + new Date().toLocaleTimeString('it-IT', {hour:'2-digit',minute:'2-digit'}));
         return true;
       }
@@ -181,7 +184,7 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
     if (nav) {
       indicator = document.createElement('span');
       indicator.id = 'sync-indicator';
-      indicator.style.cssText = 'font-size:11px;margin-left:12px;opacity:0.85;white-space:nowrap;';
+      indicator.style.cssText = 'font-size:11px;margin-left:12px;opacity:0.85;white-space:nowrap;cursor:pointer;';
       indicator.textContent = '🔄 Connessione...';
       nav.appendChild(indicator);
     }
@@ -440,8 +443,8 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
       setTimeout(() => location.reload(), 500);
     } else {
       let mm = null; try { mm = sessionStorage.getItem('slv_msg'); sessionStorage.removeItem('slv_msg'); } catch(e) {}
-      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 28/11 16:40');
-      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 28/11 16:40');
+      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 30/11 12:00');
+      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 30/11 12:00');
     }
   });
 
@@ -450,13 +453,82 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
     if (syncTimer || pushing) return; // invio in corso
     if (Object.keys(getDirty()).length) { await pushToCloud(); return; }
     const updated = await pullFromCloud();
-    if (updated) setTimeout(() => location.reload(), 500); // ricarica i sottogestionali con i dati nuovi
+    if (updated) datiCambiati(window.__ultimeCambiate || []); // aggiorna i sottogestionali senza interrompere il lavoro
   }, 5 * 60 * 1000);
+
+  /* Dati arrivati da altri dispositivi: si ricaricano solo i moduli interessati.
+     Il modulo che si sta usando si aggiorna appena non ci sono finestre aperte né campi
+     in modifica; altrimenti basta toccare l'avviso in alto. */
+  const CHIAVI_EXTRA = { slv_rec_log: 'personale', slv_fer_req_cfg: 'personale' };
+  const EVENTI_USO = ['pointerdown', 'touchstart', 'keydown', 'input', 'change'];
+  const modDaAggiornare = {};
+  let ultimoUso = Date.now();
+  function segnaUso() { ultimoUso = Date.now(); }
+  // Dopo la fotocamera o un cambio di app si aspetta qualche secondo prima di aggiornare
+  EVENTI_USO.forEach(ev => document.addEventListener(ev, segnaUso, { capture: true, passive: true }));
+  function agganciaIframes() {
+    document.querySelectorAll('iframe').forEach(f => {
+      if (f.__usoAgganciato) return;
+      f.__usoAgganciato = true;
+      const agg = () => { try { EVENTI_USO.forEach(ev => f.contentDocument.addEventListener(ev, segnaUso, { capture: true, passive: true })); } catch (e) {} };
+      f.addEventListener('load', agg); agg();
+    });
+  }
+  window.addEventListener('load', agganciaIframes);
+  function paginaAttiva() {
+    return (window.PAGES || []).find(p => { const el = document.getElementById('page-' + p); return el && el.classList.contains('active'); }) || 'home';
+  }
+  function moduloOccupato(name) {
+    const docs = [document];
+    const f = document.getElementById('if-' + name);
+    try { if (f && f.contentDocument) docs.push(f.contentDocument); } catch (e) {}
+    return docs.some(d => {
+      const a = d.activeElement;
+      if (a && (/^(TEXTAREA|SELECT)$/.test(a.tagName) || (a.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|file)$/i.test(a.type)))) return true;
+      return Array.from(d.querySelectorAll('.modal-overlay, .modal, dialog[open], [role=dialog]')).some(el => {
+        if (!el.getClientRects().length) return false;
+        const cs = (d.defaultView || window).getComputedStyle(el);
+        return cs.visibility !== 'hidden' && Number(cs.opacity) > 0.05;
+      });
+    });
+  }
+  function ricaricaModulo(name) {
+    const f = document.getElementById('if-' + name);
+    if (!f || !window.loaded) return;
+    delete window.loaded[name];
+    if (paginaAttiva() === name) show(name);
+    else f.srcdoc = '<!doctype html><title></title>';
+  }
+  function provaAggiornare(forza) {
+    const att = paginaAttiva();
+    Object.keys(modDaAggiornare).forEach(m => { if (m !== att) { ricaricaModulo(m); delete modDaAggiornare[m]; } });
+    if (!modDaAggiornare[att]) return;
+    const fermo = document.visibilityState === 'visible' && Date.now() - ultimoUso > 5000;
+    if (forza || (fermo && !moduloOccupato(att) && !Object.keys(getDirty()).length && !pushing && !syncTimer)) {
+      ricaricaModulo(att); delete modDaAggiornare[att];
+      setIndicator('ok', 'Aggiornato con i dati degli altri dispositivi');
+    } else {
+      setIndicator('warn', 'Nuovi dati da altri dispositivi · tocca qui per aggiornare');
+    }
+  }
+  function datiCambiati(chiavi) {
+    const mk = window.MODULE_KEYS || {};
+    (chiavi || []).forEach(k => {
+      Object.keys(mk).forEach(m => { if (mk[m].indexOf(k) >= 0 && window.loaded && window.loaded[m]) modDaAggiornare[m] = true; });
+      const m2 = CHIAVI_EXTRA[k]; if (m2 && window.loaded && window.loaded[m2]) modDaAggiornare[m2] = true;
+    });
+    provaAggiornare(false);
+  }
+  setInterval(() => { agganciaIframes(); if (Object.keys(modDaAggiornare).length) provaAggiornare(false); }, 3000);
+  document.addEventListener('click', e => {
+    if (e.target && e.target.id === 'sync-indicator' && Object.keys(modDaAggiornare).length) provaAggiornare(true);
+  });
 
   // Sync prima di chiudere la pagina
   // Quando l'app passa in secondo piano invia subito le modifiche in sospeso;
   // se non fa in tempo restano segnate e partono alla prossima apertura
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') segnaUso();
     if (document.visibilityState !== 'hidden' || !Object.keys(getDirty()).length) return;
     if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
     pushToCloud();
@@ -1301,6 +1373,7 @@ function applicaAnno(name){
 }
 
 function show(name) {
+  try { sessionStorage.setItem('slv_pagina', name); } catch(e) {}
   PAGES.forEach(function(p) {
     document.getElementById('page-'+p).classList.toggle('active', p===name);
     var nb = document.getElementById('nb-'+p); if(nb) nb.classList.toggle('active', p===name);
@@ -1336,6 +1409,7 @@ function show(name) {
 }
 
 renderAnnoGlobale();
+(function(){ try { var p = sessionStorage.getItem('slv_pagina'); if (p && p !== 'home' && PAGES.indexOf(p) >= 0) show(p); } catch(e) {} })();
 (function(){
   var now=new Date(), days=['Domenica','Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato'], months=['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
   document.getElementById('dp').innerHTML='<strong>'+days[now.getDay()]+'</strong>, '+now.getDate()+' '+months[now.getMonth()]+' '+now.getFullYear();
