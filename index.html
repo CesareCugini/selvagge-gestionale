@@ -97,6 +97,46 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
   function markDirty(k) { const d = getDirty(); d[k] = Date.now() + Math.random(); setDirty(d); }
   let pushing = null;
 
+  /* Ultimo valore di ogni voce condiviso con il cloud da questo dispositivo. Serve a capire,
+     quando una voce è cambiata sia qui sia su un altro dispositivo, che cosa ha cambiato
+     ciascuno, e a unire le due modifiche invece di cancellarne una. */
+  const syncBase = {};
+  function uguali(a, b) { return a === b || JSON.stringify(a) === JSON.stringify(b); }
+  function conId(arr) { return Array.isArray(arr) && arr.every(x => x && typeof x === 'object' && !Array.isArray(x) && x.id != null); }
+  function unisci(b, l, r) {
+    if (uguali(l, r)) return l;
+    if (uguali(l, b)) return r;          // cambiato solo sull'altro dispositivo
+    if (uguali(r, b)) return l;          // cambiato solo qui
+    const ob = x => x && typeof x === 'object' && !Array.isArray(x);
+    if (ob(l) && ob(r)) {
+      const bb = ob(b) ? b : {}, out = {};
+      new Set(Object.keys(l).concat(Object.keys(r))).forEach(k => {
+        const v = unisci(bb[k], l[k], r[k]); if (v !== undefined) out[k] = v;
+      });
+      return out;
+    }
+    if (conId(l) && conId(r) && (b === undefined || conId(b))) {
+      const mb = {}, ml = {}, mr = {};
+      (b || []).forEach(x => { mb[x.id] = x; }); l.forEach(x => { ml[x.id] = x; }); r.forEach(x => { mr[x.id] = x; });
+      const out = [], messi = {};
+      const metti = id => {
+        if (messi[id]) return; messi[id] = 1;
+        const x = mb[id], y = ml[id], z = mr[id];
+        if (y && z) out.push(unisci(x, y, z));
+        else if (y) { if (!x || !uguali(x, y)) out.push(y); }   // tolto altrove senza modifiche qui: resta tolto
+        else if (z) { if (!x || !uguali(x, z)) out.push(z); }
+      };
+      l.forEach(x => metti(x.id));
+      r.forEach((x, i) => { if (messi[x.id]) return; const n = out.length; metti(x.id); if (out.length > n) out.splice(Math.min(i, n), 0, out.pop()); });
+      return out;
+    }
+    return l;                             // stessa informazione cambiata in due posti: vale questo dispositivo
+  }
+  function unisciTesti(base, locale, remoto) {
+    try { return JSON.stringify(unisci(JSON.parse(base), JSON.parse(locale), JSON.parse(remoto))); }
+    catch (e) { return null; }
+  }
+
   // Invio al cloud con unione per voce: si legge prima il cloud, si tengono le voci
   // aggiornate dagli altri dispositivi e si sostituiscono solo quelle modificate qui
   async function pushToCloud() {
@@ -110,7 +150,16 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
         let cloud = null; try { cloud = await r.json(); } catch (e) { cloud = null; }
         if (!cloud || typeof cloud !== 'object') cloud = {};
         const data = Object.assign({}, cloud);
-        Object.keys(dirty).forEach(k => { if (!LS_KEYS.includes(k)) return; const v = localStorage.getItem(k); if (v != null) data[k] = v; });
+        const fusi = {};   // voci cambiate qui e altrove: si uniscono le due modifiche
+        Object.keys(dirty).forEach(k => {
+          if (!LS_KEYS.includes(k)) return; const v = localStorage.getItem(k); if (v == null) return;
+          const base = syncBase[k], remoto = cloud[k];
+          if (base !== undefined && remoto != null && remoto !== base && remoto !== v && v !== base) {
+            const m = unisciTesti(base, v, remoto);
+            if (m !== null) { data[k] = m; if (m !== v) fusi[k] = v; return; }
+          }
+          data[k] = v;
+        });
         LS_KEYS.forEach(k => { if (data[k] == null) { const v = localStorage.getItem(k); if (v != null) data[k] = v; } });
         data['_sync_ts'] = Date.now();
         const res = await fetch(WORKER + '/' + SYNC_KEY, {
@@ -122,6 +171,8 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
         // allinea qui le voci cambiate da altri dispositivi
         const altri = [];
         LS_KEYS.forEach(k => { if (dirty[k] || data[k] == null) return; if (localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); altri.push(k); } });
+        Object.keys(fusi).forEach(k => { if (localStorage.getItem(k) === fusi[k]) { _setItem(k, data[k]); altri.push(k); } });
+        LS_KEYS.forEach(k => { if (data[k] != null && localStorage.getItem(k) === data[k]) syncBase[k] = data[k]; });
         const d2 = getDirty(); Object.keys(dirty).forEach(k => { if (d2[k] === dirty[k]) delete d2[k]; }); setDirty(d2);
         _setItem(SYNC_TS, String(data['_sync_ts']));
         setIndicator('ok', 'Sincronizzato ' + new Date().toLocaleTimeString('it-IT', {hour:'2-digit',minute:'2-digit'}));
@@ -145,10 +196,11 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
       if (!data || typeof data !== 'object') return false;
       const remoteTs = data['_sync_ts'] || 0;
       const localTs  = parseInt(localStorage.getItem(SYNC_TS) || '0');
+      LS_KEYS.forEach(k => { if (data[k] != null && localStorage.getItem(k) === data[k]) syncBase[k] = data[k]; });
       if (remoteTs > localTs) {
         const dirty = getDirty();
         const cambiate = [];
-        LS_KEYS.forEach(k => { if (data[k] && !dirty[k] && localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); cambiate.push(k); } });
+        LS_KEYS.forEach(k => { if (data[k] && !dirty[k] && localStorage.getItem(k) !== data[k]) { _setItem(k, data[k]); syncBase[k] = data[k]; cambiate.push(k); } });
         _setItem(SYNC_TS, remoteTs);
         window.__ultimeCambiate = cambiate;
         if (!cambiate.length) return false;
@@ -167,11 +219,38 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
     syncTimer = setTimeout(function(){ syncTimer = null; pushToCloud(); }, 2000);
   }
 
+  /* Moduli aperti con dati superati da quelli di un altro dispositivo (vedi più sotto).
+     Finché non si ricaricano, i loro salvataggi automatici non devono sovrascrivere i dati nuovi. */
+  const CHIAVI_EXTRA = { slv_rec_log: 'personale', slv_fer_req_cfg: 'personale' };
+  const modDaAggiornare = {};   // modulo -> momento in cui i suoi dati sono diventati superati
+  const usoModulo = {};         // modulo -> ultimo tocco o tasto dentro il modulo
+  const baseChiave = {};        // chiave -> ultimo valore scritto da questo dispositivo
+  function moduliDiChiave(k) {
+    const mk = window.MODULE_KEYS || {}, out = [];
+    Object.keys(mk).forEach(m => { if (mk[m].indexOf(k) >= 0) out.push(m); });
+    if (CHIAVI_EXTRA[k]) out.push(CHIAVI_EXTRA[k]);
+    return out;
+  }
+  // All'apertura di un modulo si ricorda il valore da cui parte
+  window.__slvBase = function (nome) {
+    LS_KEYS.forEach(k => { if (moduliDiChiave(k).indexOf(nome) >= 0) { const v = localStorage.getItem(k); if (v != null) baseChiave[k] = v; } });
+  };
+  function scritturaSuperata(key, value) {
+    return moduliDiChiave(key).some(m => modDaAggiornare[m] &&
+      (baseChiave[key] === value || !((usoModulo[m] || 0) > modDaAggiornare[m])));
+  }
+
   // Intercetta ogni scrittura su localStorage
   const _setItem = localStorage.setItem.bind(localStorage);
   localStorage.setItem = function(key, value) {
+    value = String(value);
+    if (LS_KEYS.includes(key) && scritturaSuperata(key, value)) {
+      if (localStorage.getItem(key) !== value) console.warn('Salvataggio con dati superati ignorato:', key);
+      return;
+    }
     const old = localStorage.getItem(key);
     _setItem(key, value);
+    if (LS_KEYS.includes(key)) baseChiave[key] = value;
     // Invia al cloud solo se il dato è cambiato davvero (evita che i salvataggi
     // automatici di una scheda rimasta aperta sovrascrivano dati più recenti)
     if (LS_KEYS.includes(key) && old !== String(value)) { markDirty(key); schedulePush(); }
@@ -443,8 +522,8 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
       setTimeout(() => location.reload(), 500);
     } else {
       let mm = null; try { mm = sessionStorage.getItem('slv_msg'); sessionStorage.removeItem('slv_msg'); } catch(e) {}
-      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 30/11 13:05');
-      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 30/11 13:05');
+      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 30/11 14:30');
+      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 30/11 14:30');
     }
   });
 
@@ -459,9 +538,7 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
   /* Dati arrivati da altri dispositivi: si ricaricano solo i moduli interessati.
      Il modulo che si sta usando si aggiorna appena non ci sono finestre aperte né campi
      in modifica; altrimenti basta toccare l'avviso in alto. */
-  const CHIAVI_EXTRA = { slv_rec_log: 'personale', slv_fer_req_cfg: 'personale' };
   const EVENTI_USO = ['pointerdown', 'touchstart', 'keydown', 'input', 'change'];
-  const modDaAggiornare = {};
   let ultimoUso = Date.now();
   function segnaUso() { ultimoUso = Date.now(); }
   // Dopo la fotocamera o un cambio di app si aspetta qualche secondo prima di aggiornare
@@ -470,7 +547,9 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
     document.querySelectorAll('iframe').forEach(f => {
       if (f.__usoAgganciato) return;
       f.__usoAgganciato = true;
-      const agg = () => { try { EVENTI_USO.forEach(ev => f.contentDocument.addEventListener(ev, segnaUso, { capture: true, passive: true })); } catch (e) {} };
+      const nome = String(f.id || '').replace(/^if-/, '');
+      const uso = () => { segnaUso(); usoModulo[nome] = Date.now(); };
+      const agg = () => { try { EVENTI_USO.forEach(ev => f.contentDocument.addEventListener(ev, uso, { capture: true, passive: true })); } catch (e) {} };
       f.addEventListener('load', agg); agg();
     });
   }
@@ -514,8 +593,7 @@ window.__RESTORE_20261126 = {"slv_ops_v1": "eyIyMDI1Ijp7IjAiOnsiY2F0QVAxIjozNTQ3
   function datiCambiati(chiavi) {
     const mk = window.MODULE_KEYS || {};
     (chiavi || []).forEach(k => {
-      Object.keys(mk).forEach(m => { if (mk[m].indexOf(k) >= 0 && window.loaded && window.loaded[m]) modDaAggiornare[m] = true; });
-      const m2 = CHIAVI_EXTRA[k]; if (m2 && window.loaded && window.loaded[m2]) modDaAggiornare[m2] = true;
+      moduliDiChiave(k).forEach(m => { if (window.loaded && window.loaded[m] && !modDaAggiornare[m]) modDaAggiornare[m] = Date.now(); });
     });
     provaAggiornare(false);
   }
@@ -1379,6 +1457,7 @@ function show(name) {
     var nb = document.getElementById('nb-'+p); if(nb) nb.classList.toggle('active', p===name);
   });
   if (name !== 'home' && !loaded[name]) {
+    try { if (window.__slvBase) window.__slvBase(name); } catch(e) {}
     var html = b64ToUtf8(B64[name]);
     document.getElementById('if-'+name).srcdoc = html;
     loaded[name] = true;
