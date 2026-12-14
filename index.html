@@ -2,7 +2,7 @@
 <html lang="it">
 <head>
 <meta charset="UTF-8">
-<meta name="slv-versione" content="2026-12-07T12:30">
+<meta name="slv-versione" content="2026-12-14T19:20">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Le Selvagge &#8212; Portale Gestionale</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
@@ -75,7 +75,7 @@ iframe { flex: 1; border: none; display: block; width: 100%; }
     'dip_v5','fer_v5','ore_v5','sch_v5','str_v1','tur_v5',
     'lslogistica_v1','lsscadenziario_v1','lscalanalisi_v1','lscoperture_v1',
     'slv_fer_req_cfg','slv_rec_log',
-    'selvagge_saved_at','slv_restore_20261105','slv_restore_20261203','slv_fix_mag2026_b','slv_fix_mar2026_camS','slv_fix_rett_20261105','slv_fix_stat_20261106c','slv_fix_p1p2_20261106','slv_fix_gall_20261106','slv_fix_galljan_20261106','slv_fix_2025_20261106','slv_fix_2025b_20261106','slv_anni_extra','slv_fix_zone2026_20261106','slv_fix_2024_20261107','slv_fix_gall2025_20261107','slv_restore_20261126','slv_restore_20261126b'
+    'selvagge_saved_at','slv_restore_20261105','slv_restore_20261203','slv_fix_mag2026_b','slv_fix_mar2026_camS','slv_fix_rett_20261105','slv_fix_stat_20261106c','slv_fix_p1p2_20261106','slv_fix_gall_20261106','slv_fix_galljan_20261106','slv_fix_2025_20261106','slv_fix_2025b_20261106','slv_anni_extra','slv_fix_zone2026_20261106','slv_fix_2024_20261107','slv_fix_gall2025_20261107','slv_restore_20261126','slv_restore_20261126b','slv_fix_gall2026_20261214','slv_fix_p2dic_20261214','slv_fix_sanbart_20261214','slv_fix_p1p2nov_20261214'
   ];
   const SYNC_KEY = 'selvagge_data';
   const SYNC_TS  = 'selvagge_sync_ts';
@@ -519,13 +519,82 @@ iframe { flex: 1; border: none; display: block; width: 100%; }
         await pushToCloud(); setTimeout(() => location.reload(), 300); return;
       } catch (e) { console.error('Zone 2026', e); }
     }
+    // Galline 2026 (14-12-2026): galline medie nei giorni di presenza e giorni attivi di P1, P2 e P3,
+    // ricavati dal registro movimenti galline dell'allevamento (P3: 1.800 galline accasate l'11/07/2026)
+    if (window.__pullOk && !localStorage.getItem('slv_fix_gall2026_20261214')) {
+      try {
+        const G = {"0":{"gallineP1":1044,"ggP1":2,"gallineP2":1474,"ggP2":31,"gallineP3":1466,"ggP3":31},"1":{"gallineP1":1498,"ggP1":10,"gallineP2":1470,"ggP2":28,"gallineP3":1464,"ggP3":28},"2":{"gallineP1":1498,"ggP1":31,"gallineP2":1468,"ggP2":31,"gallineP3":1461,"ggP3":31},"3":{"gallineP1":1496,"ggP1":30,"gallineP2":1463,"ggP2":30,"gallineP3":1457,"ggP3":30},"4":{"gallineP1":1494,"ggP1":31,"gallineP2":1459,"ggP2":31,"gallineP3":1454,"ggP3":31},"5":{"gallineP1":1489,"ggP1":30,"gallineP2":1455,"ggP2":30,"gallineP3":1451,"ggP3":18},"6":{"gallineP1":1485,"ggP1":31,"gallineP2":1444,"ggP2":31,"gallineP3":1800,"ggP3":21},"7":{"gallineP1":1483,"ggP1":31,"gallineP2":1434,"ggP2":31,"gallineP3":1800,"ggP3":31},"8":{"gallineP1":1472,"ggP1":30,"gallineP2":1417,"ggP2":30,"gallineP3":1800,"ggP3":30},"9":{"gallineP1":1468,"ggP1":31,"gallineP2":1407,"ggP2":31,"gallineP3":1798,"ggP3":31},"10":{"gallineP1":1459,"ggP1":30,"gallineP2":1397,"ggP2":30,"gallineP3":1796,"ggP3":30},"11":{"gallineP1":1448,"ggP1":14,"gallineP2":1377,"ggP2":14,"gallineP3":1796,"ggP3":14}};
+        const O = JSON.parse(localStorage.getItem('slv_ops_v1') || 'null');
+        if (O) {
+          if (!O['2026']) O['2026'] = {};
+          Object.keys(G).forEach(i => { const d = O['2026'][i] || (O['2026'][i] = {}); Object.assign(d, G[i]); });
+          localStorage.setItem('slv_ops_v1', JSON.stringify(O));
+        }
+        localStorage.setItem('slv_fix_gall2026_20261214', new Date().toISOString());
+        try { sessionStorage.setItem('slv_msg', 'Galline 2026 aggiornate'); } catch(e) {}
+        await pushToCloud(); setTimeout(() => location.reload(), 300); return;
+      } catch (e) { console.error('Galline 2026', e); }
+    }
+    // Produzione P2 dicembre 2026 (14-12-2026): +722 uova, magazzino al 14/12 a 14.299 uova
+    if (window.__pullOk && !localStorage.getItem('slv_fix_p2dic_20261214')) {
+      try {
+        const U = JSON.parse(localStorage.getItem('ls_uova_v1') || 'null');
+        if (U && U.entrate) {
+          const rows = U.entrate.filter(e => e.sorgente === 'P2' && String(e.data || '').slice(0, 7) === '2026-12');
+          const tot = rows.reduce((t, e) => t + (Number(e.uova) || 0), 0);
+          if (rows.length && tot === 14490) { const r = rows[rows.length - 1]; r.uova = (Number(r.uova) || 0) + 722;
+            localStorage.setItem('ls_uova_v1', JSON.stringify(U));
+            const O = JSON.parse(localStorage.getItem('slv_ops_v1') || 'null');
+            const d = O && O['2026'] && O['2026']['11'];
+            if (d) { if (Number(d.catAP2) === 14490) d.catAP2 = 15212; if (Number(d.magFine) === 13577) d.magFine = 14299;
+              localStorage.setItem('slv_ops_v1', JSON.stringify(O)); }
+          }
+        }
+        localStorage.setItem('slv_fix_p2dic_20261214', new Date().toISOString());
+        try { sessionStorage.setItem('slv_msg', 'Produzione P2 dicembre aggiornata'); } catch(e) {}
+        await pushToCloud(); setTimeout(() => location.reload(), 300); return;
+      } catch (e) { console.error('P2 dicembre', e); }
+    }
+    // Fornitore uova (14-12-2026): «Sab Bartolomeo» diventa «San Bartolomeo»
+    if (!localStorage.getItem('slv_fix_sanbart_20261214')) {
+      try {
+        const U = JSON.parse(localStorage.getItem('ls_uova_v1') || 'null');
+        if (U && U.entrate) { let n = 0;
+          U.entrate.forEach(e => { if (String(e.produttore || '').trim() === 'Sab Bartolomeo') { e.produttore = 'San Bartolomeo'; n++; } });
+          if (n) localStorage.setItem('ls_uova_v1', JSON.stringify(U)); }
+        localStorage.setItem('slv_fix_sanbart_20261214', new Date().toISOString());
+      } catch (e) { console.error('San Bartolomeo', e); }
+    }
+    // Produzione novembre 2026 (14-12-2026): 1.628 uova spostate dal P1 al P2, P1 al 97% di deposizione,
+    // totale di Nembro e magazzino invariati
+    if (window.__pullOk && !localStorage.getItem('slv_fix_p1p2nov_20261214')) {
+      try {
+        const U = JSON.parse(localStorage.getItem('ls_uova_v1') || 'null');
+        if (U && U.entrate) {
+          const r1 = U.entrate.filter(e => e.sorgente === 'P1' && String(e.data || '').slice(0, 7) === '2026-11');
+          const r2 = U.entrate.filter(e => e.sorgente === 'P2' && String(e.data || '').slice(0, 7) === '2026-11');
+          const s1 = r1.reduce((t, e) => t + (Number(e.uova) || 0), 0), s2 = r2.reduce((t, e) => t + (Number(e.uova) || 0), 0);
+          if (r1.length && r2.length && s1 === 44085 && s2 === 38420) {
+            r1[r1.length - 1].uova = (Number(r1[r1.length - 1].uova) || 0) - 1628;
+            r2[r2.length - 1].uova = (Number(r2[r2.length - 1].uova) || 0) + 1628;
+            localStorage.setItem('ls_uova_v1', JSON.stringify(U));
+            const O = JSON.parse(localStorage.getItem('slv_ops_v1') || 'null');
+            const d = O && O['2026'] && O['2026']['10'];
+            if (d && Number(d.catAP1) === 44085 && Number(d.catAP2) === 38420) { d.catAP1 = 42457; d.catAP2 = 40048; localStorage.setItem('slv_ops_v1', JSON.stringify(O)); }
+          }
+        }
+        localStorage.setItem('slv_fix_p1p2nov_20261214', new Date().toISOString());
+        try { sessionStorage.setItem('slv_msg', 'Produzione P1 e P2 di novembre aggiornata'); } catch(e) {}
+        await pushToCloud(); setTimeout(() => location.reload(), 300); return;
+      } catch (e) { console.error('P1 P2 novembre', e); }
+    }
     if (updated) {
       // Ricarica la pagina per mostrare i dati aggiornati
       setTimeout(() => location.reload(), 500);
     } else {
       let mm = null; try { mm = sessionStorage.getItem('slv_msg'); sessionStorage.removeItem('slv_msg'); } catch(e) {}
-      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 07/12 12:30');
-      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 07/12 12:30');
+      if (!window.__pullOk) setIndicator('off', (mm ? mm + ' · ' : '') + 'Cloud non raggiungibile · v. 14/12 19:20');
+      else setIndicator('ok', (mm ? mm + ' · ' : 'Cloud sync attivo · ') + 'v. 14/12 19:20');
     }
   });
 
